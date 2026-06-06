@@ -790,24 +790,17 @@ table { border-collapse: collapse; width: 100%; }
           <span class="ferr">Student required</span>
         </div>
         <div class="fg full">
-          <label>Book Code <span>*</span> <small style="font-weight:400;color:var(--ink-faint)">— type the physical code on the book</small></label>
-          <div style="position:relative">
-            <input class="fi" type="text" id="issueBookCode" placeholder="e.g. BK-001" oninput="Issues.lookupBookCode(this.value)" autocomplete="off" style="width:100%;padding-right:120px">
-            <span id="bookCodeStatus" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);font-size:.75rem;font-weight:600;white-space:nowrap"></span>
-          </div>
-          <span class="ferr" id="issueBookCodeErr">Book code required</span>
+          <label>Book (Subject) <span>*</span></label>
+          <select class="fs" id="issueBook">
+            <option value="">— Select Book —</option>
+          </select>
+          <span class="ferr">Book required</span>
         </div>
-        <div class="fg full" id="bookInfoBox" style="display:none">
-          <div style="background:var(--teal-light);border:1px solid var(--teal);border-radius:var(--r-sm);padding:10px 14px;font-size:.82rem;display:flex;gap:16px;flex-wrap:wrap">
-            <span>📚 <strong id="bInfoSubject">—</strong></span>
-            <span>🏷️ <strong id="bInfoCategory">—</strong></span>
-            <span>📐 <strong id="bInfoGrade">—</strong></span>
-            <span>🏢 <strong id="bInfoPublisher">—</strong></span>
-            <span>📦 Available: <strong id="bInfoAvail">—</strong></span>
-          </div>
+        <div class="fg full">
+          <label>Book Code <span>*</span> <small style="font-weight:400;color:var(--ink-faint)">— physical code written on the book</small></label>
+          <input class="fi" type="text" id="issueBookCode" placeholder="e.g. BK-001" autocomplete="off">
+          <span class="ferr">Book code required</span>
         </div>
-        <!-- hidden book_id carrier -->
-        <input type="hidden" id="issueBookId">
         <div class="fg">
           <label>Issue Date <span>*</span></label>
           <input class="fi" type="date" id="issueDate">
@@ -1479,7 +1472,7 @@ const Students = {
    ISSUES MODULE
 ═══════════════════════════════════════════════════ */
 const Issues = {
-  page: 1, _cache: [], _allBooks: [], _activeIssueCounts: {},
+  page: 1, _cache: [],
 
   async render() {
     const filter = document.getElementById('issueFilter')?.value || 'active';
@@ -1487,9 +1480,8 @@ const Issues = {
 
     try {
       let issues = await DB.getIssues({ status: filter === 'all' ? undefined : filter });
-      const today = U.today();
 
-      // Client-side search — include book_code
+      // Client-side search — includes book_code
       if (q) {
         issues = issues.filter(i => [
           i.student?.student_name || '',
@@ -1550,19 +1542,22 @@ const Issues = {
       ]);
       const loanDays = parseInt(localStorage.getItem('lib_loan_days') || '14');
 
-      // Cache books and issued counts for live lookup
-      this._allBooks = books;
-      this._activeIssueCounts = {};
-      activeIssues.forEach(i => { this._activeIssueCounts[i.book_id] = (this._activeIssueCounts[i.book_id] || 0) + 1; });
-
       document.getElementById('issueStudent').innerHTML = '<option value="">— Select Student —</option>' +
         students.map(s => `<option value="${s.student_id}">${U.esc(s.student_name)} — ${U.esc(s.class)}</option>`).join('');
 
+      // Compute available copies per book
+      const issuedCounts = {};
+      activeIssues.forEach(i => { issuedCounts[i.book_id] = (issuedCounts[i.book_id] || 0) + 1; });
+
+      const availableBooks = books.filter(b => ((b.tot || 0) - (issuedCounts[b.book_id] || 0)) > 0);
+      document.getElementById('issueBook').innerHTML = '<option value="">— Select Book —</option>' +
+        availableBooks.map(b => {
+          const avail = (b.tot || 0) - (issuedCounts[b.book_id] || 0);
+          return `<option value="${b.book_id}">${U.esc(b.subject)} — ${U.esc(b.grade)} — ${U.esc(b.book_category)} (${avail} avail)</option>`;
+        }).join('');
+
       // Reset book code field
       document.getElementById('issueBookCode').value = '';
-      document.getElementById('issueBookId').value = '';
-      document.getElementById('bookCodeStatus').textContent = '';
-      document.getElementById('bookInfoBox').style.display = 'none';
 
       const today = U.today();
       document.getElementById('issueDate').value = today;
@@ -1572,81 +1567,19 @@ const Issues = {
     } catch(e) { Toast.show('Error: ' + e.message, 'error'); }
   },
 
-  closeModal() {
-    closeModal('issueModal');
-    document.getElementById('bookInfoBox').style.display = 'none';
-    document.getElementById('bookCodeStatus').textContent = '';
-    document.getElementById('issueBookId').value = '';
-  },
-
-  // Live lookup as librarian types the book code
-  lookupBookCode(val) {
-    const code = val.trim().toUpperCase();
-    const statusEl = document.getElementById('bookCodeStatus');
-    const infoBox  = document.getElementById('bookInfoBox');
-    const bookIdEl = document.getElementById('issueBookId');
-
-    if (!code) {
-      statusEl.textContent = '';
-      infoBox.style.display = 'none';
-      bookIdEl.value = '';
-      return;
-    }
-
-    // Match against book_code field (case-insensitive)
-    const book = this._allBooks.find(b => (b.book_code || '').toUpperCase() === code);
-
-    if (!book) {
-      statusEl.textContent = '❌ Not found';
-      statusEl.style.color = 'var(--crimson)';
-      infoBox.style.display = 'none';
-      bookIdEl.value = '';
-      return;
-    }
-
-    const issued = this._activeIssueCounts[book.book_id] || 0;
-    const avail  = Math.max(0, (book.tot || 0) - issued);
-
-    if (avail <= 0) {
-      statusEl.textContent = '⚠️ No copies available';
-      statusEl.style.color = 'var(--amber)';
-      infoBox.style.display = 'none';
-      bookIdEl.value = '';
-      return;
-    }
-
-    // Found and available — show info panel
-    statusEl.textContent = '✅ Found';
-    statusEl.style.color = 'var(--emerald)';
-    bookIdEl.value = book.book_id;
-    document.getElementById('bInfoSubject').textContent   = book.subject       || '—';
-    document.getElementById('bInfoCategory').textContent  = book.book_category || '—';
-    document.getElementById('bInfoGrade').textContent     = book.grade         || '—';
-    document.getElementById('bInfoPublisher').textContent = book.book_publisher || '—';
-    document.getElementById('bInfoAvail').textContent     = avail;
-    infoBox.style.display = '';
-  },
+  closeModal() { closeModal('issueModal'); },
 
   async save() {
     const student_id  = parseInt(document.getElementById('issueStudent').value);
-    const book_id     = parseInt(document.getElementById('issueBookId').value);
-    const book_code   = document.getElementById('issueBookCode').value.trim().toUpperCase();
+    const book_id     = parseInt(document.getElementById('issueBook').value);
+    const book_code   = document.getElementById('issueBookCode').value.trim();
     const issue_date  = document.getElementById('issueDate').value;
     const return_date = document.getElementById('issueDue').value || null;
 
     let valid = true; clearFgErrors('issueModal');
     if (!student_id) { fgErr('issueStudent', true, 'Select a student'); valid = false; }
-    if (!book_code)  {
-      const fg = document.getElementById('issueBookCode').closest('.fg');
-      fg.classList.add('has-error');
-      document.getElementById('issueBookCodeErr').textContent = 'Book code required';
-      valid = false;
-    } else if (!book_id) {
-      const fg = document.getElementById('issueBookCode').closest('.fg');
-      fg.classList.add('has-error');
-      document.getElementById('issueBookCodeErr').textContent = 'Book code not found or no copies available';
-      valid = false;
-    }
+    if (!book_id)    { fgErr('issueBook', true, 'Select a book'); valid = false; }
+    if (!book_code)  { fgErr('issueBookCode', true, 'Enter the book code'); valid = false; }
     if (!valid) return;
 
     try {
